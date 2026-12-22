@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One-Click Unsubscribe</title>
+<link rel="icon" type="image/png" href="assets/icon-32.png">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+  :root {
+    --blue: #0f6cbd; --blue-dark: #0c5a9e; --red: #d13438; --green: #107c10;
+    --text: #242424; --muted: #616161; --line: #e0e0e0; --bg: #fafafa;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
+         color: var(--text); background: #fff; }
+  main { padding: 16px; }
+  header { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  header img { width: 24px; height: 24px; }
+  header h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: var(--bg); }
+  .sender-name { font-weight: 600; font-size: 15px; word-break: break-word; }
+  .sender-addr { color: var(--muted); font-size: 12.5px; word-break: break-all; }
+  .subject { margin-top: 6px; font-size: 13px; color: var(--muted);
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .method { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px;
+            font-size: 13px; padding: 8px 10px; border-radius: 6px; background: #fff;
+            border: 1px solid var(--line); }
+  .method .ico { font-size: 16px; line-height: 1.2; }
+  button.primary { width: 100%; margin-top: 14px; padding: 11px; font: inherit; font-weight: 600;
+                   color: #fff; background: var(--red); border: 0; border-radius: 6px; cursor: pointer; }
+  button.primary:hover { filter: brightness(0.93); }
+  button.primary:disabled { background: #bdbdbd; cursor: default; filter: none; }
+  .status { margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 13px; display: none; }
+  .status.show { display: block; }
+  .status.ok { background: #dff6dd; color: #0e5c0e; }
+  .status.info { background: #e8f1fb; color: var(--blue-dark); }
+  .status.warn { background: #fff4ce; color: #6b5200; }
+  .status.err { background: #fde7e9; color: #a4262c; }
+  .tip { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+  h2 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase;
+       letter-spacing: .04em; margin: 22px 0 8px; }
+  ul.history { list-style: none; margin: 0; padding: 0; }
+  ul.history li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0;
+                  border-bottom: 1px solid var(--line); font-size: 12.5px; }
+  ul.history li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.history li span:last-child { color: var(--muted); flex-shrink: 0; }
+  .empty { color: var(--muted); font-size: 12.5px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #fff;
+             border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite;
+             vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="assets/icon-32.png" alt="">
+    <h1>Unsubscribe</h1>
+  </header>
+
+  <div id="loading" class="empty">Reading this email…</div>
+
+  <section id="panel" hidden>
+    <div class="card">
+      <div class="sender-name" id="senderName"></div>
+      <div class="sender-addr" id="senderAddr"></div>
+      <div class="subject" id="subject"></div>
+      <div class="method"><span class="ico" id="methodIco"></span><span id="methodText"></span></div>
+      <button class="primary" id="unsubBtn">Unsubscribe</button>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="tip" id="tip" hidden>
+      Tip: to clear out their old emails too, right-click this email and choose
+      <b>Sweep</b> (or <b>Block</b> if they keep writing).
+    </div>
+  </section>
+
+  <h2>Recently unsubscribed</h2>
+  <ul class="history" id="history"></ul>
+</main>
+
+<script>
+/* ---------- storage adapter: window.storage when available, else localStorage ---------- */
+const store = {
+  async get(key) {
+    try {
+      if (window.storage && typeof window.storage.get === "function") {
+        const r = await window.storage.get(key);
+        return r && typeof r === "object" && "value" in r ? r.value : (r ?? null);
+      }
+    } catch (e) { /* fall through */ }
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  },
+  async set(key, value) {
+    try {
+      if (window.storage && typeof window.storage.set === "function") {
+        await window.storage.set(key, value); return;
+      }
+    } catch (e) { /* fall through */ }
+    try { localStorage.setItem(key, value); } catch (e) { /* storage unavailable */ }
+  }
+};
+const HISTORY_KEY = "unsub-history-v1";
+
+async function loadHistory() {
+  try { return JSON.parse((await store.get(HISTORY_KEY)) || "[]"); } catch (e) { return []; }
+}
+async function addHistory(entry) {
+  const list = (await loadHistory()).filter(h => h.addr !== entry.addr);
+  list.unshift(entry);
+  await store.set(HISTORY_KEY, JSON.stringify(list.slice(0, 50)));
+  renderHistory();
+}
+async function renderHistory() {
+  const list = await loadHistory();
+  const ul = document.getElementById("history");
+  ul.innerHTML = "";
+  if (!list.length) { ul.innerHTML = '<li class="empty">Nothing yet.</li>'; return; }
+  for (const h of list.slice(0, 10)) {
+    const li = document.createElement("li");
+    const a = document.createElement("span"); a.textContent = h.name || h.addr; a.title = h.addr;
+    const b = document.createElement("span"); b.textContent = new Date(h.date).toLocaleDateString();
+    li.append(a, b); ul.append(li);
+  }
+}
+
+/* ---------- reading the email's unsubscribe headers ---------- */
+function getHeader(raw, name) {
+  const unfolded = raw.replace(/\r?\n[ \t]+/g, " ");
+  const m = unfolded.match(new RegExp("^" + name + ":[ \\t]*(.*)$", "im"));
+  return m ? m[1].trim() : "";
+}
+function parseUnsub(raw) {
+  const list = getHeader(raw, "List-Unsubscribe");
+  const post = getHeader(raw, "List-Unsubscribe-Post");
+  let https = "", mailto = "";
+  for (const [, t] of list.matchAll(/<([^>]+)>/g)) {
+    const v = t.trim(), low = v.toLowerCase();
+    if (!https && (low.startsWith("https://") || low.startsWith("http://"))) https = v;
+    if (!mailto && low.startsWith("mailto:")) mailto = v;
+  }
+  const oneClick = /one-click/i.test(post) && https.toLowerCase().startsWith("https://");
+  return { https, mailto, oneClick };
+}
+function getAllHeaders(item) {
+  return new Promise((resolve, reject) => {
+    if (!item.getAllInternetHeadersAsync) { reject(new Error("unsupported")); return; }
+    item.getAllInternetHeadersAsync(r =>
+      r.status === Office.AsyncResultStatus.Succeeded ? resolve(r.value || "") : reject(r.error));
+  });
+}
+
+/* ---------- UI helpers ---------- */
+const $ = id => document.getElementById(id);
+function setStatus(kind, html) {
+  const s = $("status"); s.className = "status show " + kind; s.innerHTML = html;
+}
+function clearStatus() { $("status").className = "status"; $("tip").hidden = true; }
+function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+let current = null; // { name, addr, info }
+
+async function loadItem() {
+  clearStatus();
+  const item = Office.context.mailbox.item;
+  $("loading").hidden = false; $("panel").hidden = true;
+  if (!item) { $("loading").textContent = "Open an email to unsubscribe from its sender."; return; }
+
+  const from = item.from || item.sender || {};
+  const name = from.displayName || from.emailAddress || "Unknown sender";
+  const addr = (from.emailAddress || "").toLowerCase();
+  $("senderName").textContent = name;
+  $("senderAddr").textContent = addr;
+  $("subject").textContent = item.subject || "";
+  $("subject").title = item.subject || "";
+
+  let info = { https: "", mailto: "", oneClick: false };
+  try {
+    info = parseUnsub(await getAllHeaders(item));
+  } catch (e) {
+    $("loading").textContent = "This version of Outlook can't read email headers. "
+      + "Update Outlook, or use Outlook on the web.";
+    return;
+  }
+  current = { name, addr, info };
+
+  const btn = $("unsubBtn");
+  btn.disabled = false; btn.textContent = "Unsubscribe";
+  if (info.oneClick) {
+    $("methodIco").textContent = "⚡";
+    $("methodText").textContent = "Instant unsubscribe - handled for you in the background.";
+  } else if (info.mailto) {
+    $("methodIco").textContent = "✉️";
+    $("methodText").textContent = "Unsubscribes by email - a ready-to-send message will open; just click Send.";
+  } else if (info.https) {
+    $("methodIco").textContent = "🔗";
+    $("methodText").textContent = "Opens the sender's unsubscribe page - you may need to confirm there.";
+  } else {
+    $("methodIco").textContent = "🚫";
+    $("methodText").textContent = "This email has no unsubscribe option. If it's unwanted, use Block or Report junk in Outlook instead.";
+    btn.disabled = true; btn.textContent = "No unsubscribe available";
+  }
+
+  const prev = (await loadHistory()).find(h => h.addr === addr);
+  if (prev) {
+    setStatus("warn", `You already unsubscribed from this sender on ${new Date(prev.date).toLocaleDateString()}. `
+      + "Senders can take a few days to stop; if they keep going, use <b>Block</b>.");
+  }
+
+  $("loading").hidden = true; $("panel").hidden = false;
+}
+
+/* ---------- unsubscribe actions ---------- */
+async function oneClickPost(url) {
+  // RFC 8058 one-click unsubscribe. "no-cors" sends the request but hides the reply,
+  // so we know it was delivered, not what the sender's server answered.
+  await fetch(url, {
+    method: "POST", mode: "no-cors", cache: "no-store", credentials: "omit",
+    body: new URLSearchParams({ "List-Unsubscribe": "One-Click" })
+  });
+}
+function openMailto(mailto) {
+  const u = new URL(mailto);
+  const to = decodeURIComponent(u.pathname);
+  const subject = u.searchParams.get("subject") || "unsubscribe";
+  const body = u.searchParams.get("body") || "unsubscribe";
+  Office.context.mailbox.displayNewMessageForm({
+    toRecipients: [to], subject, htmlBody: esc(body)
+  });
+}
+function openLink(url) {
+  if (Office.context.ui && Office.context.ui.openBrowserWindow) Office.context.ui.openBrowserWindow(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+async function unsubscribe() {
+  if (!current) return;
+  const { name, addr, info } = current;
+  const btn = $("unsubBtn");
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Unsubscribing…';
+  clearStatus();
+
+  let method = "", done = false;
+  if (info.oneClick) {
+    try {
+      await oneClickPost(info.https);
+      method = "one-click"; done = true;
+      setStatus("ok", `✓ Unsubscribed from <b>${esc(name)}</b>. It can take a few days for their emails to stop.`);
+    } catch (e) { /* network/blocked - fall through to the next method */ }
+  }
+  if (!done && info.mailto) {
+    try {
+      openMailto(info.mailto);
+      method = "email"; done = true;
+      setStatus("info", "An unsubscribe email is open in a new window - click <b>Send</b> to finish.");
+    } catch (e) { /* fall through */ }
+  }
+  if (!done && info.https) {
+    openLink(info.https);
+    method = "web page"; done = true;
+    setStatus("info", "The sender's unsubscribe page is open in your browser - confirm there if it asks.");
+  }
+
+  if (done) {
+    await addHistory({ addr, name, method, date: new Date().toISOString() });
+    btn.textContent = "Done"; $("tip").hidden = false;
+  } else {
+    setStatus("err", "Couldn't reach the sender's unsubscribe service. Try again later, or use Block.");
+    btn.disabled = false; btn.textContent = "Try again";
+  }
+}
+
+/* ---------- start ---------- */
+$("unsubBtn").addEventListener("click", unsubscribe);
+Office.onReady(() => {
+  renderHistory();
+  loadItem();
+  // If the pane is pinned, refresh when you open a different email.
+  try {
+    Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, () => loadItem());
+  } catch (e) { /* pinning not supported here */ }
+});
+</script>
+</body>
+</html>
