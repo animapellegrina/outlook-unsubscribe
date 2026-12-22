@@ -81,6 +81,12 @@ If you'd rather not depend on this copy:
 - Don't unsubscribe from obvious spam — it confirms your address is active.
   Use **Report junk** instead.
 
+## Report a problem or suggest an idea
+
+Open the **[Issues](https://github.com/animapellegrina/outlook-unsubscribe/issues)** tab
+and click **New issue**. Please say which Outlook you use (new Outlook for Windows,
+classic Outlook, Outlook on the web, or Mac) and what happened. A screenshot helps.
+
 ## License
 
 Free to use, copy and modify.
